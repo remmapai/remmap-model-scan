@@ -1,0 +1,43 @@
+name: "RemMap Model Scan"
+description: "Static security scanner and Model Bill of Materials (MBOM) generator for AI/ML model files (Pickle, PyTorch, Keras, HDF5, Safetensors, GGUF) with SARIF 2.1.0 output."
+author: "RemMap"
+branding:
+  icon: "shield"
+  color: "blue"
+inputs:
+  path:
+    description: "Model file or directory to scan"
+    required: true
+  fail-on:
+    description: "Minimum severity to fail CI: critical, high, medium, low, info, none"
+    required: false
+    default: "high"
+  sarif-file:
+    description: "Optional path to write SARIF 2.1.0 report"
+    required: false
+    default: ""
+  mbom-file:
+    description: "Optional path to write JSON Model Bill of Materials (MBOM)"
+    required: false
+    default: ""
+  baseline:
+    description: "Optional path to a baseline file to suppress accepted findings"
+    required: false
+    default: ""
+  changed-since:
+    description: "Optional git ref to scan only files changed since that ref"
+    required: false
+    default: ""
+runs:
+  using: "composite"
+  steps:
+    - name: Run remmap-model-scan
+      shell: bash
+      env:
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_MBOM_FILE: ${{ inputs.mbom-file }}
+        INPUT_BASELINE: ${{ inputs.baseline }}
+        INPUT_CHANGED_SINCE: ${{ inputs.changed-since }}
+      run: bash "${GITHUB_ACTION_PATH}/scripts/action-run.sh"
