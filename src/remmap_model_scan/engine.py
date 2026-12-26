@@ -9,8 +9,16 @@ from typing import Iterable
 from .gguf_scanner import GGUF_MAGIC, scan_gguf_file
 from .keras_scanner import HDF5_MAGIC, scan_hdf5_file, scan_keras_zip_file
 from .model import FileScanResult, Finding, ModelBOM, ScanLimits, Severity
-from .pickle_scanner import scan_pickle_bytes
-from .pytorch_scanner import scan_pytorch_file
+from .numpy_scanner import NPY_MAGIC, scan_npy_file, scan_npz_file
+from .onnx_scanner import scan_onnx_file
+from .pickle_scanner import (
+    is_compressed_stream,
+    looks_like_pickle,
+    safe_decompress_stream,
+    scan_pickle_bytes,
+)
+from .pytorch_scanner import is_tar_archive, scan_pytorch_file
+from .rules import RULES
 from .safetensors_scanner import scan_safetensors_file
 
 MODEL_EXTENSIONS: set[str] = {
@@ -26,6 +34,9 @@ MODEL_EXTENSIONS: set[str] = {
     ".hdf5",
     ".safetensors",
     ".gguf",
+    ".npy",
+    ".npz",
+    ".onnx",
 }
 
 _PICKLE_EXTS = {".pkl", ".pickle", ".joblib"}
@@ -34,6 +45,34 @@ _KERAS_ZIP_EXTS = {".keras"}
 _HDF5_EXTS = {".h5", ".hdf5"}
 _SAFETENSORS_EXTS = {".safetensors"}
 _GGUF_EXTS = {".gguf"}
+_NPY_EXTS = {".npy"}
+_NPZ_EXTS = {".npz"}
+_ONNX_EXTS = {".onnx"}
+
+_ZIP_MAGICS = (b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08")
+
+
+def _make_engine_finding(
+    rule_id: str,
+    file_path: str,
+    message: str,
+    location: str,
+    evidence: str,
+    metadata: dict[str, object] | None = None,
+) -> Finding:
+    rule = RULES[rule_id]
+    return Finding(
+        rule_id=rule.id,
+        severity=rule.severity,
+        title=rule.title,
+        message=message,
+        file_path=file_path,
+        location=location,
+        evidence=evidence,
+        remediation=rule.remediation,
+        cwe=rule.cwe,
+        metadata=dict(metadata or {}),
+    )
 
 
 def compute_sha256(path: Path) -> str:
@@ -47,8 +86,7 @@ def compute_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def detect_format(path: Path) -> str:
-    ext = path.suffix.lower()
+def _extension_expected_format(ext: str) -> str | None:
     if ext in _SAFETENSORS_EXTS:
         return "safetensors"
     if ext in _GGUF_EXTS:
@@ -61,19 +99,108 @@ def detect_format(path: Path) -> str:
         return "pytorch"
     if ext in _PICKLE_EXTS:
         return "joblib" if ext == ".joblib" else "pickle"
+    if ext in _NPY_EXTS:
+        return "numpy-npy"
+    if ext in _NPZ_EXTS:
+        return "numpy-npz"
+    if ext in _ONNX_EXTS:
+        return "onnx"
+    return None
 
-    # Magic-byte fallback for extensionless or non-standard filenames
-    with path.open("rb") as fh:
-        magic = fh.read(8)
-    if magic.startswith(GGUF_MAGIC):
+
+def _sniff_magic_format(path: Path, ext: str, limits: ScanLimits) -> str | None:
+    """Identify concrete model format from magic bytes before trusting the filename extension."""
+    try:
+        with path.open("rb") as fh:
+            head = fh.read(4096)
+    except OSError:
+        return None
+
+    if not head:
+        return None
+
+    if head.startswith(NPY_MAGIC):
+        return "numpy-npy"
+    if head.startswith(GGUF_MAGIC):
         return "gguf"
-    if magic == HDF5_MAGIC:
+    if head.startswith(HDF5_MAGIC):
         return "keras-hdf5"
-    if magic.startswith(b"PK\x03\x04"):
+    if head.startswith(_ZIP_MAGICS):
+        if ext in _NPZ_EXTS:
+            return "numpy-npz"
+        if ext in _KERAS_ZIP_EXTS:
+            return "keras-zip"
         return "pytorch"
-    if magic.startswith(b"\x80"):
-        return "pickle"
-    return "unknown"
+    if len(head) >= 265 and head[257:262] == b"ustar":
+        return "pytorch"
+
+    # Compressed stream (gzip, bzip2, xz/lzma, zlib)
+    if is_compressed_stream(head):
+        if is_tar_archive(path):
+            return "pytorch"
+        try:
+            raw = path.read_bytes()[: limits.max_pickle_bytes + 1]
+            dec = safe_decompress_stream(raw, limits)
+        except Exception:
+            dec = None
+        if dec is not None:
+            if dec.startswith(NPY_MAGIC):
+                return "numpy-npy"
+            if dec.startswith(_ZIP_MAGICS):
+                return "pytorch"
+            if looks_like_pickle(dec):
+                if ext in _PYTORCH_EXTS:
+                    return "pytorch"
+                return "joblib" if ext == ".joblib" else "pickle"
+
+    # Raw pickle protocol 0..5
+    if looks_like_pickle(head):
+        if ext in _PYTORCH_EXTS:
+            return "pytorch"
+        return "joblib" if ext == ".joblib" else "pickle"
+
+    return None
+
+
+def _is_format_mismatch(ext_fmt: str | None, magic_fmt: str | None) -> bool:
+    """Return True when file extension claims one format while magic bytes prove another."""
+    if not ext_fmt or not magic_fmt or ext_fmt == magic_fmt:
+        return False
+    # Compatible pairs
+    if {ext_fmt, magic_fmt} <= {"pickle", "joblib"}:
+        return False
+    if ext_fmt == "pytorch" and magic_fmt in ("pickle", "joblib", "pytorch"):
+        return False
+    return True
+
+
+def detect_format_with_mismatch(
+    path: Path,
+    limits: ScanLimits | None = None,
+) -> tuple[str, str | None]:
+    """Return (detected_format, mismatch_description_or_None) using magic-byte-first sniffing."""
+    limits = limits or ScanLimits()
+    ext = path.suffix.lower()
+    ext_fmt = _extension_expected_format(ext)
+    magic_fmt = _sniff_magic_format(path, ext, limits)
+
+    if magic_fmt is not None:
+        if _is_format_mismatch(ext_fmt, magic_fmt):
+            return (
+                magic_fmt,
+                f"File extension '{ext}' claims '{ext_fmt}' format, but magic bytes indicate '{magic_fmt}'.",
+            )
+        return magic_fmt, None
+
+    if ext_fmt is not None:
+        return ext_fmt, None
+
+    return "unknown", None
+
+
+def detect_format(path: Path) -> str:
+    fmt, _mismatch = detect_format_with_mismatch(path)
+    return fmt
 
 
 def _build_risk_summary(findings: list[Finding]) -> dict[str, object]:
@@ -110,9 +237,21 @@ def scan_file(
 
     file_size = p.stat().st_size
     sha256 = compute_sha256(p)
-    fmt = detect_format(p)
+    fmt, mismatch_msg = detect_format_with_mismatch(p, limits=limits)
 
     findings: list[Finding] = []
+    if mismatch_msg is not None:
+        findings.append(
+            _make_engine_finding(
+                "MS030",
+                str(p),
+                mismatch_msg,
+                "file:magic",
+                f"ext={p.suffix.lower()} detected={fmt}",
+                {"extension": p.suffix.lower(), "detected_format": fmt},
+            )
+        )
+
     mbom: ModelBOM
 
     if fmt in ("pickle", "joblib"):
@@ -121,10 +260,10 @@ def scan_file(
             raw,
             file_path=str(p),
             limits=limits,
-            allow_joblib_decompress=(fmt == "joblib"),
+            allow_joblib_decompress=True,
         )
-        findings = res.findings
-        meta = {"opcode_count": res.opcode_count}
+        findings.extend(res.findings)
+        meta: dict[str, object] = {"opcode_count": res.opcode_count}
         if res.protocol is not None:
             meta["pickle_protocol"] = res.protocol
         mbom = ModelBOM(
@@ -136,16 +275,39 @@ def scan_file(
             detected_imports=res.imports,
         )
     elif fmt == "pytorch":
-        findings, mbom = scan_pytorch_file(p, sha256, file_size, limits=limits)
+        pt_findings, mbom = scan_pytorch_file(p, sha256, file_size, limits=limits)
+        findings.extend(pt_findings)
     elif fmt == "keras-zip":
-        findings, mbom = scan_keras_zip_file(p, sha256, file_size, limits=limits)
+        k_findings, mbom = scan_keras_zip_file(p, sha256, file_size, limits=limits)
+        findings.extend(k_findings)
     elif fmt == "keras-hdf5":
-        findings, mbom = scan_hdf5_file(p, sha256, file_size, limits=limits)
+        h_findings, mbom = scan_hdf5_file(p, sha256, file_size, limits=limits)
+        findings.extend(h_findings)
     elif fmt == "safetensors":
-        findings, mbom = scan_safetensors_file(p, sha256, file_size, limits=limits)
+        st_findings, mbom = scan_safetensors_file(p, sha256, file_size, limits=limits)
+        findings.extend(st_findings)
     elif fmt == "gguf":
-        findings, mbom = scan_gguf_file(p, sha256, file_size, limits=limits)
+        g_findings, mbom = scan_gguf_file(p, sha256, file_size, limits=limits)
+        findings.extend(g_findings)
+    elif fmt == "numpy-npy":
+        n_findings, mbom = scan_npy_file(p, sha256, file_size, limits=limits)
+        findings.extend(n_findings)
+    elif fmt == "numpy-npz":
+        nz_findings, mbom = scan_npz_file(p, sha256, file_size, limits=limits)
+        findings.extend(nz_findings)
+    elif fmt == "onnx":
+        o_findings, mbom = scan_onnx_file(p, sha256, file_size, limits=limits)
+        findings.extend(o_findings)
     else:
+        findings.append(
+            _make_engine_finding(
+                "MS029",
+                str(p),
+                f"File '{p.name}' has an unrecognized or unsupported model format and was not statically inspected.",
+                "file:format",
+                p.suffix.lower() or "<no-extension>",
+            )
+        )
         mbom = ModelBOM(
             file_path=str(p),
             sha256=sha256,

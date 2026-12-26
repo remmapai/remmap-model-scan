@@ -1,6 +1,6 @@
 ---
 name: remmap-model-scan
-description: Statically scan AI/ML model files (Pickle, PyTorch, Keras, HDF5, Safetensors, GGUF) for code execution, archive attacks, header corruption, and template injection, and generate a Model Bill of Materials (MBOM).
+description: Statically scan AI/ML model files (Pickle, PyTorch, NumPy, ONNX, Keras, HDF5, Safetensors, GGUF) for code execution, archive attacks, header corruption, and template injection, and generate a Model Bill of Materials (MBOM).
 ---
 
 # remmap-model-scan

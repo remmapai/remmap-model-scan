@@ -12,7 +12,9 @@ Zero-dependency static security scanner and Model Bill of Materials (MBOM) gener
 | **PyTorch** | `.pt`, `.pth`, `.bin`, `.ckpt` | Zip-slip traversal, zip-bomb compression ratio/size guards, unexpected scripts/binaries (`.py`, `.sh`, `.exe`, `.so`, `.dll`), embedded `.pkl` scanning, TorchScript `code/*.py` inspection, legacy raw pickle support |
 | **Keras (v3 & HDF5)** | `.keras`, `.h5`, `.hdf5` | `Lambda` layer bytecode/code execution, custom/unregistered layer classes, external weight URLs, embedded pickles, HDF5 magic validation and embedded `model_config` extraction without `h5py` |
 | **Safetensors** | `.safetensors` | 8-byte header length guard, strict JSON header parsing, tensor `data_offsets` bounds & dtype/shape size validation, overlapping tensor range detection, `__metadata__` script/URL inspection |
-| **GGUF** | `.gguf` | Binary `GGUF` v2/v3 header & KV metadata parsing with bounds guards, architecture & quantization extraction, Jinja2 SSTI / code-injection detection in `tokenizer.chat_template` |
+| **GGUF** | `.gguf` | Binary `GGUF` v2/v3 header & KV metadata parsing with bounds guards, architecture & quantization extraction, Jinja2 SSTI, string-array & prompt-injection detection in `tokenizer.chat_template` |
+| **NumPy** | `.npy`, `.npz` | Pure-stdlib `.npy` v1/v2/v3 header parsing, `dtype=object` embedded pickle detection & opcode scanning, full `.npz` archive inspection |
+| **ONNX** | `.onnx` | Pure-stdlib protobuf wire parser detecting external tensor data path traversal/unsafe URIs, custom/non-standard operator domains, and suspicious metadata |
 
 ## Installation
 

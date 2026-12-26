@@ -274,8 +274,17 @@ def _is_safe_ml_module(module: str) -> bool:
     return any(module == p.rstrip(".") or module.startswith(p) for p in _SAFE_ML_PREFIXES)
 
 
-def _safe_decompress_joblib(data: bytes, limits: ScanLimits) -> bytes | None:
-    """Decompress gzip/zlib/bz2/lzma wrappers used by joblib with strict output byte bounds."""
+def is_compressed_stream(data: bytes) -> bool:
+    """Return True if data starts with gzip, bzip2, xz/lzma, or zlib magic bytes."""
+    if data.startswith((b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00")):
+        return True
+    if len(data) >= 2 and data[0] == 0x78 and data[1] in (0x01, 0x5E, 0x9C, 0xDA):
+        return True
+    return False
+
+
+def safe_decompress_stream(data: bytes, limits: ScanLimits) -> bytes | None:
+    """Decompress gzip/zlib/bz2/lzma wrappers with strict output byte bounds."""
     limit = limits.max_joblib_decompressed_bytes
 
     def _read_bounded(stream: io.BufferedIOBase) -> bytes:
@@ -303,7 +312,7 @@ def _safe_decompress_joblib(data: bytes, limits: ScanLimits) -> bytes | None:
     if data.startswith(b"\xfd7zXZ\x00"):
         with lzma.LZMAFile(io.BytesIO(data)) as lz:
             return _read_bounded(lz)
-    # zlib (common headers: 78 01, 78 9c, 78 da)
+    # zlib (common headers: 78 01, 78 5e, 78 9c, 78 da)
     if len(data) >= 2 and data[0] == 0x78 and data[1] in (0x01, 0x5E, 0x9C, 0xDA):
         decomp = zlib.decompressobj()
         out = decomp.decompress(data, limit + 1)
@@ -313,12 +322,49 @@ def _safe_decompress_joblib(data: bytes, limits: ScanLimits) -> bytes | None:
     return None
 
 
+_safe_decompress_joblib = safe_decompress_stream
+
+
+def looks_like_pickle(data: bytes) -> bool:
+    """Return True if raw bytes appear to be a Python pickle stream (proto 0-5)."""
+    if len(data) < 2:
+        return False
+    # Protocol 2..5: starts with PROTO (0x80) followed by protocol version 2..5
+    if data[0] == 0x80 and data[1] in (2, 3, 4, 5):
+        try:
+            ops = 0
+            for _op, _arg, _pos in pickletools.genops(data[:4096]):
+                ops += 1
+                if ops >= 3:
+                    return True
+            return ops >= 2
+        except Exception:
+            # Even if truncated after 4096 bytes, valid PROTO + at least 1 op is pickle
+            return False
+    # Protocol 0 / 1 heuristics: must start with a classic pickle framing opcode
+    if data[0:1] in (b"c", b"(", b"}", b"]", b"P"):
+        try:
+            ops = 0
+            saw_stop = False
+            for op, _arg, _pos in pickletools.genops(data[:4096]):
+                ops += 1
+                if op.name == "STOP":
+                    saw_stop = True
+                    break
+                if ops >= 8:
+                    return True
+            return saw_stop and ops >= 2
+        except Exception:
+            return False
+    return False
+
+
 def scan_pickle_bytes(
     data: bytes,
     file_path: str,
     location_prefix: str = "",
     limits: ScanLimits | None = None,
-    allow_joblib_decompress: bool = False,
+    allow_joblib_decompress: bool = True,
 ) -> PickleAnalysisResult:
     """Statically inspect pickle bytecode using pickletools.genops without unpickling."""
     limits = limits or ScanLimits()
@@ -631,6 +677,31 @@ def scan_pickle_bytes(
                             _check_symbol(v, "BUILD", pos)
                 elif isinstance(target, _Symbol) and classify_callable(target.module, target.name) is not None:
                     _check_symbol(target, "BUILD", pos)
+            elif name == "PERSID":
+                pid_preview = str(arg)[:120] if arg is not None else ""
+                _add(
+                    "MS031",
+                    f"Pickle uses PERSID opcode (pid={pid_preview!r}), invoking custom persistent_load callback.",
+                    _fmt_loc(pos),
+                    f"PERSID {pid_preview}",
+                    {"opcode": "PERSID", "pid": pid_preview},
+                )
+                stack.append(_DynamicValue(f"PERSID:{pid_preview}"))
+            elif name == "BINPERSID":
+                pid_val = _pop()
+                pid_preview = repr(pid_val)[:120]
+                _add(
+                    "MS031",
+                    f"Pickle uses BINPERSID opcode (pid={pid_preview}), invoking custom persistent_load callback.",
+                    _fmt_loc(pos),
+                    f"BINPERSID {pid_preview}",
+                    {"opcode": "BINPERSID", "pid": pid_preview},
+                )
+                stack.append(_DynamicValue(f"BINPERSID:{pid_preview}"))
+            elif name == "NEXT_BUFFER":
+                stack.append(_DynamicValue("NEXT_BUFFER"))
+            elif name == "READONLY_BUFFER":
+                pass
             elif name in ("EXT1", "EXT2", "EXT4"):
                 _add(
                     "MS006",

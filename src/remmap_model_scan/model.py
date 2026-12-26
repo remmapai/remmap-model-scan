@@ -61,6 +61,10 @@ class ScanLimits:
     max_gguf_array_len: int = 2_000_000
     max_hdf5_scan_bytes: int = 32 * 1024 * 1024
     max_joblib_decompressed_bytes: int = 64 * 1024 * 1024
+    max_nested_archive_depth: int = 3
+    max_nested_archive_bytes: int = 64 * 1024 * 1024
+    max_onnx_bytes: int = 64 * 1024 * 1024
+    max_onnx_protobuf_depth: int = 16
 
 
 @dataclass

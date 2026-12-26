@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "remmap-model-scan"
-version = "0.1.0"
-description = "Zero-dependency static security scanner and Model Bill of Materials (MBOM) generator for AI/ML model files (Pickle, PyTorch, Keras, HDF5, Safetensors, GGUF)."
+version = "0.2.0"
+description = "Zero-dependency static security scanner and Model Bill of Materials (MBOM) generator for AI/ML model files (Pickle, PyTorch, NumPy, ONNX, Keras, HDF5, Safetensors, GGUF)."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"

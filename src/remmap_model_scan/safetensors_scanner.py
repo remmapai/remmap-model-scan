@@ -9,6 +9,7 @@ import re
 import struct
 from typing import Any
 
+from .metadata_checks import scan_metadata_for_injection_and_obfuscation
 from .model import Finding, ModelBOM, ScanLimits
 from .rules import RULES
 
@@ -145,6 +146,14 @@ def scan_safetensors_file(
                                     m.group(0)[:120],
                                 )
                             )
+                    findings.extend(
+                        scan_metadata_for_injection_and_obfuscation(
+                            mv_str,
+                            file_str,
+                            f"safetensors:__metadata__.{mk}",
+                            f"__metadata__.{mk}",
+                        )
+                    )
             continue
 
         t_count += 1

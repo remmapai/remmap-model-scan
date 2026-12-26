@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 (2026-12-26)
+
+- Added magic-byte-first format detection with extension-mismatch detection (`MS030`) and explicit unrecognized/uninspected format findings (`MS029`).
+- Added pure-stdlib NumPy `.npy` (v1/v2/v3) and `.npz` static scanner (`MS032`) that detects `dtype=object` arrays and feeds embedded pickle payloads into the static opcode analyzer.
+- Hardened PyTorch archive scanning to inspect every zip member by magic bytes (catching non-`.pkl` pickle members), recursively scan nested zip archives with depth/size bounds, and scan legacy tar-format `.pt` checkpoints.
+- Added pure-stdlib ONNX protobuf wire scanner (`MS033`–`MS035`) detecting external tensor data path traversal/unsafe locations, custom/non-standard operator domains, malformed protobufs, and suspicious metadata.
+- Enabled bounded gzip/zlib/bz2/lzma decompression across all pickle formats and added `PERSID`/`BINPERSID` opcode detection (`MS031`).
+- Hardened GGUF `chat_template` inspection for string arrays and oversized arrays (>256 entries), and added prompt-injection and base64-encoded payload detection (`MS036`) across GGUF, Safetensors, and ONNX metadata.
+
 ## 0.1.0 (2026-12-26)
 
 - Initial release of `remmap-model-scan`.
