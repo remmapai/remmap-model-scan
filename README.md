@@ -1,3 +1,15 @@
+> **Archived — Consolidated into Flagship [remmapai/remmap](https://github.com/remmapai/remmap) (`v0.12.0+`)**
+>
+> Full rule parity (MDL001-MDL037) now ships directly inside flagship **RemMap** under the modular `ai-security` module via `remmap model` (plus unified `remmap scan` and MCP server tools).
+>
+> Install flagship RemMap instead:
+> ```bash
+> pip install remmap
+> remmap model .
+> ```
+
+---
+
 # remmap-model-scan
 
 Zero-dependency static security scanner and Model Bill of Materials (MBOM) generator for AI/ML model files.
